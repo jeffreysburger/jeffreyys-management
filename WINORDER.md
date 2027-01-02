@@ -123,10 +123,20 @@ When `DeliverType` is omitted, no unsupported-type warning is added; explicit
 unknown values still require checking.
 
 Some Uber deliveries contain only `Places-ID: …` in `Street`. Google Maps opens
-that ID directly without an API key. Postal-address lookup uses the existing
-chef Google Places setting when configured; failed lookups retain the missing
-address warning and never reject the order. Without a key, enter the address
-manually from Maps. Existing accounting and reviewed corrections are preserved.
+that ID directly without an API key. After `/sendorder` has answered, the server
+can resolve that ID with Places API (New) when `GOOGLE_PLACES_API_KEY` is set.
+The key stays on the server and is never sent to the browser or written to logs.
+A successful lookup fills street, house number, postal code, city and
+coordinates, keeps floor and delivery notes, stores the original Places ID, and
+clears `Lieferadresse ergänzen`. The lookup times out after about five seconds
+and retries once. Results are cached in memory per Places ID, and each order is
+looked up at most once. On startup, open orders that still have a Places-ID
+address are resolved one at a time; delivered and cancelled orders are left
+unchanged. A missing key, timeout or failed lookup leaves the order unchanged:
+it still shows `Adresse unvollständig`, and drivers can claim it and enter the
+address. A manually entered address is never overwritten. The existing chef
+Google Places setting still resolves receipt QR codes and, when configured,
+can fill a Places-ID address during import.
 
 `DB_CONFIG_FILE=/private/database.env node scripts/repair-winorder-fields.mjs`
 previews a repair from retained source details. Add `--apply /private/backup-dir`
