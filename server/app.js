@@ -9,6 +9,7 @@ import { createMysqlStore } from "./mysql-store.js";
 import {prepareReturnTrip, searchStore} from "./return-routing.js";
 import {resolveReceiptMaps} from "./receipt-maps.js";
 import {resolveWinorderAddresses} from './winorder-address.js';
+import {createPlacesResolver} from './places-address.js';
 import {winorderCredentials, authenticateWinorder, parseWinorder, importWinorder} from "./winorder.js";
 import {createWinorderDiagnostics} from './winorder-diagnostics.js';
 import { filterState, action, fail, payroll } from "./domain.js";
@@ -35,6 +36,11 @@ export async function createApp({
   demo = false, bootstrap, database, production = false, origin, trustProxy = false,
   secureCookie = production, assumeHttps = false, staticDir, aiFetch = fetch, routingFetch = fetch, receiptMapsFetch = fetch,
   winorder = winorderCredentials(),
+  placesApiKey = process.env.GOOGLE_PLACES_API_KEY || '',
+  placesFetch = fetch,
+  placesTimeoutMs = 5000,
+  placesRetryDelayMs = 200,
+  placesBackfillGapMs = 250,
 } = {}) {
   if (production && (!secureCookie || !origin || new URL(origin).protocol !== "https:"))
     throw new Error("Production requires HTTPS APP_ORIGIN and secure cookies");
@@ -53,11 +59,24 @@ export async function createApp({
   app.locals.store = store;
   const winorderDiagnostics = createWinorderDiagnostics();
   let stopping = false;
+  const places = createPlacesResolver({
+    getKey: () => placesApiKey,
+    request: placesFetch,
+    timeoutMs: placesTimeoutMs,
+    retryDelayMs: placesRetryDelayMs,
+    backfillGapMs: placesBackfillGapMs,
+    isStopped: () => stopping,
+  });
+  app.locals.waitForPlaces = () => places.wait();
+  let closed = false;
   app.locals.close = async () => {
+    if (closed) return;
+    closed = true;
     stopping = true;
     for (const c of clients) c.res.end();
     clearInterval(cleanup);
     clearInterval(databasePoll);
+    await places.wait();
     await store.close();
   };
   app.locals.stopEvents = () => { stopping = true; for (const c of clients) c.res.end(); };
@@ -274,6 +293,7 @@ export async function createApp({
       invalidate();
       void notifyPush({roles:['chef','driver'],message:'Neue Bestellungen sind verfügbar.'}).catch(()=>{});
       res.json({status:'success', data:result, message:'OK'});
+      places.scheduleImport(store, orders.filter(Boolean).map(order => order.externalKey), () => { if (!stopping) invalidate(); });
     } catch (error) {next(error);}
   }, (error, req, res, next) => {
     winorderDiagnostics.failure(req, error);
@@ -665,5 +685,6 @@ export async function createApp({
               : error.message,
       });
   });
+  places.scheduleBackfill(store, () => { if (!stopping) invalidate(); });
   return app;
 }
